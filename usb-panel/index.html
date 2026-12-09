@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EV3 Control</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1c1f24; --muted: #6b7380;
+    --line: #dfe2e7; --key: #eceef2; --key-on: #2563eb; --key-on-ink: #fff;
+    --ok: #15803d; --bad: #b91c1c; --stop: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --panel: #1d2026; --ink: #e8eaee; --muted: #9aa2ae;
+      --line: #2e323a; --key: #2a2e36; --key-on: #3b82f6; --key-on-ink: #fff;
+      --ok: #4ade80; --bad: #f87171; --stop: #ef4444;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex; justify-content: center; padding: 24px 16px;
+  }
+  main { width: 100%; max-width: 720px; display: grid; gap: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+  .status.on .dot { background: var(--ok); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 560px) { .cols { grid-template-columns: 1fr; } }
+  button {
+    font: inherit; font-weight: 600; color: var(--ink); background: var(--key);
+    border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+  }
+  button.on { background: var(--key-on); color: var(--key-on-ink); border-color: var(--key-on); }
+  button:focus-visible { outline: 2px solid var(--key-on); outline-offset: 2px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; justify-content: center; }
+  .pad button { font-size: 22px; }
+  .pad .stop { background: var(--stop); color: #fff; border-color: var(--stop); font-size: 13px; }
+  .up { grid-area: 1 / 2; } .left { grid-area: 2 / 1; } .stop { grid-area: 2 / 2; }
+  .right { grid-area: 2 / 3; } .down { grid-area: 3 / 2; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; padding: 14px 8px; }
+  .stack { display: grid; gap: 12px; }
+  label.slider { display: grid; gap: 6px; }
+  label.slider span { display: flex; justify-content: space-between; color: var(--muted); }
+  input[type=range] { width: 100%; accent-color: var(--key-on); }
+  .readings { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  @media (max-width: 560px) { .readings { grid-template-columns: repeat(2, 1fr); } }
+  .reading .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .reading .k { color: var(--muted); font-size: 12px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--muted); }
+  .checks label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  .game { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .game h3 { margin: 0; font-size: 16px; }
+  .game p { margin: 0; }
+  .game ol { margin: 0; padding-left: 20px; }
+  .game .setup { color: var(--muted); font-size: 13px; }
+  .game .start { padding: 12px 8px; background: var(--key-on); color: var(--key-on-ink); border-color: var(--key-on); margin-top: auto; }
+  .game .start:disabled { opacity: .45; cursor: not-allowed; }
+  .game .steps { font-size: 13px; color: var(--muted); display: none; }
+  .game.active .steps, .game.finished .steps { display: block; }
+  .game .steps li.done { color: var(--ok); }
+  .game .steps li.now { color: var(--ink); font-weight: 700; }
+  .game .result { font-size: 13px; font-weight: 600; min-height: 1.4em; }
+  .game .result.ok { color: var(--ok); }
+  .game .result.bad { color: var(--bad); }
+  kbd { font: inherit; font-size: 12px; background: var(--key); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>EV3 Control</h1>
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">Not connected</span></div>
+  </header>
+
+  <div class="cols">
+    <section class="panel">
+      <h2>Drive</h2>
+      <div class="pad">
+        <button class="up" data-drive="fwd" aria-label="Forward">▲</button>
+        <button class="left" data-drive="left" aria-label="Turn left">◀</button>
+        <button class="stop" id="stop">STOP</button>
+        <button class="right" data-drive="right" aria-label="Turn right">▶</button>
+        <button class="down" data-drive="back" aria-label="Backward">▼</button>
+      </div>
+      <p class="hint">Hold to move, release to stop. Keyboard: <kbd>↑</kbd> forward, <kbd>↓</kbd> back, <kbd>←</kbd> left, <kbd>→</kbd> right (or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>). <kbd>Space</kbd> stops everything.</p>
+    </section>
+
+    <section class="panel stack">
+      <div>
+        <h2>Claw</h2>
+        <div class="row">
+          <button data-claw="1">Open</button>
+          <button data-claw="-1">Close</button>
+        </div>
+        <p class="hint">Hold to move. Keys: <kbd>Q</kbd> open, <kbd>E</kbd> close.</p>
+      </div>
+      <div>
+        <h2>Sound</h2>
+        <div class="row"><button id="beep">Beep</button></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Games</h2>
+    <div class="cols">
+      <div class="game" id="game-fetch">
+        <h3>Fetch</h3>
+        <p>The robot drives forward until it finds an object, grabs it with the claw, brings it back to where it started and lets go.</p>
+        <ol class="setup">
+          <li>Put an object straight ahead, up to about 50 cm away.</li>
+          <li>Make sure the path and the cable are clear.</li>
+        </ol>
+        <label class="slider"><span>Grab when distance is below <b id="grabVal">12%</b></span>
+          <input type="range" id="grab" min="3" max="40" step="1" value="12"></label>
+        <button class="start" data-game="fetch">Start Fetch</button>
+        <ol class="steps"></ol>
+        <p class="result" role="status"></p>
+      </div>
+      <div class="game" id="game-edge">
+        <h3>Stop at the edge</h3>
+        <p>The robot drives slowly forward and stops by itself when the colour sensor no longer sees the table, then backs away.</p>
+        <ol class="setup">
+          <li>Put the robot on the table, facing the edge.</li>
+          <li>First time: keep a hand ready to catch it.</li>
+        </ol>
+        <button class="start" data-game="edge">Start Stop at the edge</button>
+        <ol class="steps"></ol>
+        <p class="result" role="status"></p>
+      </div>
+    </div>
+    <p class="hint">Press <b>STOP</b> or <kbd>Space</kbd> at any time to cancel a game. The drive and claw buttons are paused while a game runs.</p>
+  </section>
+
+  <section class="panel stack">
+    <h2>Speed</h2>
+    <label class="slider"><span>Drive <b id="speedVal">40%</b></span>
+      <input type="range" id="speed" min="15" max="100" step="5" value="40"></label>
+    <label class="slider"><span>Claw <b id="clawVal">60%</b></span>
+      <input type="range" id="clawSpeed" min="30" max="100" step="5" value="60"></label>
+    <div class="checks">
+      <label><input type="checkbox" id="flipDrive"> Reverse forward/back</label>
+      <label><input type="checkbox" id="flipTurn"> Swap left/right</label>
+      <label><input type="checkbox" id="flipClaw"> Swap claw open/close</label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Sensors</h2>
+    <div class="readings">
+      <div class="reading"><div class="v" id="distance">–</div><div class="k">Distance (port 1)</div></div>
+      <div class="reading"><div class="v" id="touch">–</div><div class="k">Touch (port 2)</div></div>
+      <div class="reading"><div class="v" id="light">–</div><div class="k">Reflected light (port 3)</div></div>
+      <div class="reading"><div class="v" id="battery">–</div><div class="k">Battery</div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const post = (path, body) =>
+  fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .catch(() => {});
+
+// ---- settings (remembered in this browser) ----
+const settings = ['speed', 'clawSpeed', 'flipDrive', 'flipTurn', 'flipClaw', 'grab'];
+for (const id of settings) {
+  const el = $(id), saved = localStorage.getItem('ev3.' + id);
+  if (saved !== null) { if (el.type === 'checkbox') el.checked = saved === '1'; else el.value = saved; }
+  el.addEventListener('input', () => {
+    localStorage.setItem('ev3.' + id, el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value);
+    showSpeeds();
+  });
+}
+function showSpeeds() {
+  $('speedVal').textContent = $('speed').value + '%';
+  $('clawVal').textContent = $('clawSpeed').value + '%';
+  $('grabVal').textContent = $('grab').value + '%';
+}
+showSpeeds();
+
+// ---- hold-to-move: resend while held so the server's safety timeout stays fed ----
+let driveDir = null, clawDir = 0, driveTimer = null, clawTimer = null;
+
+function sendDrive() {
+  const s = +$('speed').value, f = $('flipDrive').checked ? -1 : 1, t = $('flipTurn').checked ? -1 : 1;
+  const turn = Math.round(s * 0.6);
+  const map = {
+    fwd: [s * f, s * f], back: [-s * f, -s * f],
+    left: [-turn * t, turn * t], right: [turn * t, -turn * t],
+  };
+  const [left, right] = map[driveDir];
+  post('/api/drive', { left, right });
+}
+function startDrive(dir) {
+  if (driveDir === dir) return;
+  driveDir = dir;
+  clearInterval(driveTimer);
+  sendDrive();
+  driveTimer = setInterval(sendDrive, 200);
+  mark();
+}
+function stopDrive() {
+  if (driveDir === null) return;
+  driveDir = null;
+  clearInterval(driveTimer);
+  post('/api/drive', { left: 0, right: 0 });
+  mark();
+}
+function sendClaw() {
+  post('/api/claw', { power: clawDir * +$('clawSpeed').value * ($('flipClaw').checked ? -1 : 1) });
+}
+function startClaw(dir) {
+  if (clawDir === dir) return;
+  clawDir = dir;
+  clearInterval(clawTimer);
+  sendClaw();
+  clawTimer = setInterval(sendClaw, 200);
+  mark();
+}
+function stopClaw() {
+  if (clawDir === 0) return;
+  clawDir = 0;
+  clearInterval(clawTimer);
+  post('/api/claw', { power: 0 });
+  mark();
+}
+function stopAll() {
+  driveDir = null; clawDir = 0;
+  clearInterval(driveTimer); clearInterval(clawTimer);
+  post('/api/stop');
+  mark();
+}
+function mark() {
+  document.querySelectorAll('[data-drive]').forEach(b => b.classList.toggle('on', b.dataset.drive === driveDir));
+  document.querySelectorAll('[data-claw]').forEach(b => b.classList.toggle('on', +b.dataset.claw === clawDir));
+}
+
+function hold(button, start, stop) {
+  button.addEventListener('pointerdown', e => { e.preventDefault(); button.setPointerCapture(e.pointerId); start(); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(ev, stop);
+  button.addEventListener('contextmenu', e => e.preventDefault());
+}
+document.querySelectorAll('[data-drive]').forEach(b => hold(b, () => startDrive(b.dataset.drive), stopDrive));
+document.querySelectorAll('[data-claw]').forEach(b => hold(b, () => startClaw(+b.dataset.claw), stopClaw));
+$('stop').addEventListener('click', stopAll);
+$('beep').addEventListener('click', () => post('/api/beep'));
+
+// ---- keyboard ----
+const driveKeys = { ArrowUp: 'fwd', w: 'fwd', ArrowDown: 'back', s: 'back', ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right' };
+const clawKeys = { q: 1, e: -1 };
+const keyOf = e => e.key.length === 1 ? e.key.toLowerCase() : e.key;
+let heldDrive = [];  // direction keys currently held, newest last
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = keyOf(e);
+  if (k === ' ') { e.preventDefault(); heldDrive = []; stopAll(); return; }
+  if (e.target.matches('input[type=range]') && k.startsWith('Arrow')) return;
+  if (driveKeys[k]) {
+    e.preventDefault();
+    const dir = driveKeys[k];
+    if (!heldDrive.includes(dir)) heldDrive.push(dir);
+    startDrive(heldDrive[heldDrive.length - 1]);
+  }
+  else if (clawKeys[k]) { e.preventDefault(); startClaw(clawKeys[k]); }
+  else if (k === 'b' && !e.repeat) post('/api/beep');
+});
+addEventListener('keyup', e => {
+  const k = keyOf(e);
+  if (k === ' ') { e.preventDefault(); return; }  // Space must never "click" a focused button
+  if (driveKeys[k]) {
+    heldDrive = heldDrive.filter(d => d !== driveKeys[k]);
+    // If another direction key is still held, carry on in that direction.
+    if (heldDrive.length) startDrive(heldDrive[heldDrive.length - 1]); else stopDrive();
+  }
+  else if (clawKeys[k] && clawKeys[k] === clawDir) stopClaw();
+});
+// Keep the keyboard free for driving: don't leave focus on a clicked button or a dragged slider.
+document.querySelectorAll('button').forEach(b => b.addEventListener('click', () => b.blur()));
+document.querySelectorAll('input[type=range]').forEach(r => r.addEventListener('pointerup', () => r.blur()));
+// Losing focus must never leave the robot moving.
+addEventListener('blur', () => { heldDrive = []; stopAll(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopAll(); });
+
+// ---- games ----
+let gameRunning = false;
+document.querySelectorAll('[data-game]').forEach(b => b.addEventListener('click', () => {
+  post('/api/game', {
+    name: b.dataset.game,
+    flipDrive: $('flipDrive').checked,
+    flipClaw: $('flipClaw').checked,
+    clawPower: +$('clawSpeed').value,
+    grab: +$('grab').value,
+  });
+}));
+function showGame(g, connected) {
+  gameRunning = !!(g && g.running);
+  document.querySelectorAll('[data-game]').forEach(b => { b.disabled = gameRunning || !connected; });
+  document.querySelectorAll('.game').forEach(card => {
+    const mine = g && g.name && card.id === 'game-' + g.name;
+    card.classList.toggle('active', !!mine && g.running);
+    card.classList.toggle('finished', !!mine && !g.running);
+    if (!mine) return;
+    const list = card.querySelector('.steps');
+    if (list.children.length !== g.steps.length) {
+      list.replaceChildren(...g.steps.map(t => Object.assign(document.createElement('li'), { textContent: t })));
+    }
+    [...list.children].forEach((li, i) => {
+      const finishedOk = !g.running && g.ok;
+      li.classList.toggle('done', i < g.step || finishedOk);
+      li.classList.toggle('now', g.running && i === g.step);
+    });
+    const res = card.querySelector('.result');
+    res.textContent = g.message || '';
+    res.classList.toggle('ok', !g.running && g.ok === true);
+    res.classList.toggle('bad', !g.running && g.ok === false);
+  });
+}
+
+// ---- live status ----
+async function poll() {
+  let s = { connected: false };
+  try { s = await (await fetch('/api/status')).json(); } catch (e) {}
+  showGame(s.game, !!s.connected);
+  $('status').classList.toggle('on', !!s.connected);
+  $('statusText').textContent = s.connected ? 'Connected (USB)' : 'Not connected';
+  const show = (id, v, fmt) => { $(id).textContent = (s.connected && v !== null && v !== undefined) ? fmt(v) : '–'; };
+  show('distance', s.distance, v => Math.round(v) + '%');
+  show('touch', s.touch, v => v ? 'Pressed' : 'Released');
+  show('light', s.light, v => Math.round(v) + '%');
+  show('battery', s.battery, v => v.toFixed(1) + ' V');
+  setTimeout(poll, gameRunning ? 250 : 500);
+}
+poll();
+</script>
+</body>
+</html>
