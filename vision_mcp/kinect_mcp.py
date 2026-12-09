@@ -37,6 +37,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 import fieldcal as fc
+import motion
 from kinect2 import COLOR_H, COLOR_W, Kinect2
 
 MODEL_PATH = Path(os.environ.get("KINECT_MCP_MODEL", ROOT / ".cache" / "models" / "yolo11n.pt"))
@@ -47,6 +48,8 @@ STALE_AFTER_S = 1.0
 DEPTH_MIN_MM, DEPTH_MAX_MM = 500.0, 4500.0
 CAL_PATH = ROOT / "calibration.json"
 CAL_FRAMES = 15
+HISTORY_SECONDS = 60.0
+HISTORY_RATE_HZ = 5.0
 
 
 def log(msg: str) -> None:
@@ -193,6 +196,41 @@ class Detector:
 
 camera = Camera()
 detector = Detector()
+history = motion.History(max_seconds=HISTORY_SECONDS)
+_tracker_stop = threading.Event()
+
+
+def observe(frame: tuple[int, float, np.ndarray, np.ndarray]) -> motion.Observation:
+    """Record where the markers are in one frame."""
+    frame_id, captured, color, depth = frame
+    obs = motion.Observation(frame_id=frame_id, t=captured)
+    for m in fc.find_markers(color, depth, intrinsics(), calibration()):
+        f = m["field"]
+        obs.markers[m["id"]] = motion.MarkerSample(
+            center_px=(float(m["center_px"][0]), float(m["center_px"][1])),
+            x=None if f is None else float(f[0]),
+            y=None if f is None else float(f[1]),
+            height=None if f is None else float(f[2]),
+            heading_deg=m["heading_deg"],
+        )
+    history.add(obs, color)
+    return obs
+
+
+def _track_loop() -> None:
+    """Background: note the marker positions a few times per second."""
+    period, last_id = 1.0 / HISTORY_RATE_HZ, -1
+    while not _tracker_stop.is_set():
+        started = time.monotonic()
+        with camera._lock:
+            frame = camera._latest
+        if frame is not None and frame[0] != last_id and time.time() - frame[1] <= STALE_AFTER_S:
+            last_id = frame[0]
+            try:
+                observe(frame)
+            except Exception as exc:  # never let tracking take the server down
+                log(f"tracking skipped a frame: {exc}")
+        _tracker_stop.wait(max(0.0, period - (time.monotonic() - started)))
 
 
 # ---------- geometry ----------
@@ -337,9 +375,11 @@ def draw_objects(image: np.ndarray, objects: list[dict]) -> np.ndarray:
 async def lifespan(_server: MCPServer):
     camera.start()
     detector.start()
+    threading.Thread(target=_track_loop, name="marker-tracking", daemon=True).start()
     try:
         yield
     finally:
+        _tracker_stop.set()
         await anyio.to_thread.run_sync(camera.stop)
 
 
@@ -359,6 +399,9 @@ Use field_m to plan and judge robot moves. It is null until calibrate_field has 
 wrong if the camera has been moved since; sensor_status shows when it was calibrated.
 - For an object, field_m is the point on its surface facing the camera (box centre), not its footprint.
 - The robot carries ArUco marker id 0: locate_markers gives its position and heading.
+- The server remembers where the markers were over the last {int(HISTORY_SECONDS)} seconds. To see what a robot \
+command did: note the frame_id of any result before sending it, wait for the move to finish, then call \
+motion_history(since_frame_id=...). Only markers are tracked over time, not detected objects.
 - Depth works from about 0.5 m to 4.5 m. distance_m and position_m are null where the sensor has no \
 reading (too near, too far, shiny or dark surfaces).
 - The depth sensor sees a narrower area than the camera: roughly the outer 10% of the image on the left \
@@ -490,6 +533,52 @@ async def locate_markers() -> str:
     return await anyio.to_thread.run_sync(_locate_markers)
 
 
+def _motion_history(seconds: float, since_frame_id: int | None, image: str) -> list:
+    if image not in ("none", "trail", "filmstrip"):
+        raise ToolError("image must be 'none', 'trail' or 'filmstrip'")
+    if since_frame_id is None and not (0 < seconds <= HISTORY_SECONDS):
+        raise ToolError(f"seconds must be between 0 and {int(HISTORY_SECONDS)}")
+    span = history.span()
+    observations, keyframes = history.window(seconds=seconds, since_frame_id=since_frame_id)
+    summary = motion.summarize(observations)
+    summary["history_available"] = (
+        None if span is None else {"oldest_frame_id": span[0], "newest_frame_id": span[1], "seconds": round(span[2], 1)}
+    )
+    if since_frame_id is not None and span is not None and since_frame_id < span[0]:
+        summary["warning"] = f"History only reaches back to frame {span[0]}; the start of the requested window is missing."
+    if not observations:
+        summary["note"] = "No observations in this window yet."
+    if calibration() is None:
+        summary["warning"] = "The field is not calibrated, so positions and speeds are unavailable. Run calibrate_field."
+    out: list = [json.dumps(summary)]
+    if image == "trail" and observations:
+        _fid, _t, color, _depth = camera.latest()
+        out.append(to_jpeg(motion.draw_trail(render_color(color), observations, 1.0 / SCALE)))
+    elif image == "filmstrip":
+        sheet = motion.filmstrip(keyframes)
+        if sheet is not None:
+            out.append(to_jpeg(sheet))
+    return out
+
+
+@mcp.tool(structured_output=False)
+async def motion_history(seconds: float = 10.0, since_frame_id: int | None = None, image: str = "none") -> list:
+    """What the markers (the robot) did over a recent stretch of time, already worked out.
+
+    Returns, per marker: whether it moved or turned, start and end pose (field x, y, heading),
+    displacement_m and its direction, path_length_m, average and peak speed, heading_change_deg
+    (positive = counter-clockwise seen from above), how much of the time it was visible, and a
+    thinned-out list of timestamped positions. Movements under 2 cm and turns under 5 degrees
+    count as standing still, because they cannot be told apart from sensor jitter.
+
+    seconds: how far back to look (up to the server's memory, see instructions).
+    since_frame_id: look from this frame onwards instead; takes priority over seconds.
+    image: "none", "trail" (current camera image with each path drawn on it; hollow circle =
+    start, filled circle = now) or "filmstrip" (grid of small timestamped frames from the window).
+    """
+    return await anyio.to_thread.run_sync(_motion_history, seconds, since_frame_id, image)
+
+
 def _calibrate() -> list:
     frames = camera.burst(CAL_FRAMES)
     stack = np.stack([f[3] for f in frames])
@@ -544,6 +633,7 @@ async def sensor_status() -> str:
             "latest_frame_id": latest[0] if latest else None,
             "latest_frame_age_ms": age_ms,
             "field_calibration": calibration().summary() if calibration() else None,
+            "motion_history_seconds": round(history.span()[2], 1) if history.span() else 0,
             "detector": detector.state,
             "detector_error": detector.error,
             "detector_model": MODEL_PATH.name,
