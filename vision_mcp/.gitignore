@@ -1,0 +1,3 @@
+# Machine-specific build output and downloads; recreate with ./setup.sh
+.deps/
+.cache/

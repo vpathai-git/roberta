@@ -1,0 +1,67 @@
+# Kinect v2 (Xbox One sensor, USB 045e:02c4) userspace driver image.
+# Contains libfreenect2 (headers + shared library), its runtime deps and the
+# Protonect test tool. Depth decoding uses the CPU pipeline, so no GPU is needed.
+
+ARG UBUNTU_VERSION=24.04
+
+# ---------- build stage ----------
+FROM docker.io/library/ubuntu:${UBUNTU_VERSION} AS build
+
+ARG LIBFREENECT2_REF=master
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake git pkg-config \
+        libusb-1.0-0-dev libturbojpeg0-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone https://github.com/OpenKinect/libfreenect2.git /src/libfreenect2 \
+    && cd /src/libfreenect2 \
+    && git checkout "${LIBFREENECT2_REF}" \
+    && git rev-parse HEAD > /src/libfreenect2.commit
+
+# GPU pipelines and the GLFW viewer are off: the image is meant to run headless
+# (Protonect is still built and works with -noviewer).
+RUN cmake -S /src/libfreenect2 -B /src/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/freenect2 \
+        -DBUILD_EXAMPLES=ON \
+        -DBUILD_OPENNI2_DRIVER=OFF \
+        -DENABLE_CXX11=ON \
+        -DENABLE_OPENGL=OFF \
+        -DENABLE_OPENCL=OFF \
+        -DENABLE_CUDA=OFF \
+        -DENABLE_VAAPI=OFF \
+        -DENABLE_TEGRAJPEG=OFF \
+    && cmake --build /src/build -j"$(nproc)" \
+    && cmake --install /src/build \
+    && install -D -m 0755 /src/build/bin/Protonect /opt/freenect2/bin/Protonect \
+    && install -D -m 0644 /src/libfreenect2/platform/linux/udev/90-kinect2.rules /opt/freenect2/share/90-kinect2.rules \
+    && cp /src/libfreenect2.commit /opt/freenect2/share/libfreenect2.commit
+
+# ---------- runtime stage ----------
+FROM docker.io/library/ubuntu:${UBUNTU_VERSION}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Runtime libraries, plus the toolchain and dev headers so applications can be
+# compiled against libfreenect2 inside the container.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake pkg-config \
+        libusb-1.0-0 libusb-1.0-0-dev libturbojpeg0-dev \
+        usbutils \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /opt/freenect2 /opt/freenect2
+
+ENV PATH=/opt/freenect2/bin:${PATH} \
+    PKG_CONFIG_PATH=/opt/freenect2/lib/pkgconfig \
+    CMAKE_PREFIX_PATH=/opt/freenect2 \
+    freenect2_DIR=/opt/freenect2/lib/cmake/freenect2
+
+RUN echo /opt/freenect2/lib > /etc/ld.so.conf.d/freenect2.conf && ldconfig
+
+WORKDIR /work
+
+# Default: grab 30 frames headless with the CPU depth pipeline as a smoke test.
+CMD ["Protonect", "cpu", "-noviewer", "-frames", "30"]
