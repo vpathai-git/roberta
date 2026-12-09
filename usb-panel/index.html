@@ -23,7 +23,10 @@
     font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     display: flex; justify-content: center; padding: 24px 16px;
   }
-  main { width: 100%; max-width: 720px; display: grid; gap: 16px; }
+  main { width: 100%; max-width: 1180px; display: grid; gap: 16px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 480px; gap: 16px; align-items: start; }
+  .side { display: grid; gap: 16px; }
+  @media (max-width: 1000px) { .layout { grid-template-columns: minmax(0, 1fr); } .side { order: -1; } }
   header { display: flex; align-items: center; justify-content: space-between; }
   h1 { font-size: 20px; margin: 0; }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
@@ -40,7 +43,7 @@
   }
   button.on { background: var(--key-on); color: var(--key-on-ink); border-color: var(--key-on); }
   button:focus-visible { outline: 2px solid var(--key-on); outline-offset: 2px; }
-  .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 8px; justify-content: center; }
+  .pad { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); gap: 8px; justify-content: center; }
   .pad button { font-size: 22px; }
   .pad .stop { background: var(--stop); color: #fff; border-color: var(--stop); font-size: 13px; }
   .up { grid-area: 1 / 2; } .left { grid-area: 2 / 1; } .stop { grid-area: 2 / 2; }
@@ -49,16 +52,16 @@
   .row button { flex: 1; padding: 14px 8px; }
   .stack { display: grid; gap: 12px; }
   label.slider { display: grid; gap: 6px; }
-  label.slider span { display: flex; justify-content: space-between; color: var(--muted); }
+  label.slider span { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); }
   input[type=range] { width: 100%; accent-color: var(--key-on); }
-  .readings { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-  @media (max-width: 560px) { .readings { grid-template-columns: repeat(2, 1fr); } }
+  .readings { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .reading .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .reading .k { color: var(--muted); font-size: 12px; }
   .checks { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--muted); }
   .checks label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
   .game { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .game.wide { grid-column: 1 / -1; }
   .game h3 { margin: 0; font-size: 16px; }
   .game p { margin: 0; }
   .game ol { margin: 0; padding-left: 20px; }
@@ -72,6 +75,10 @@
   .game .result { font-size: 13px; font-weight: 600; min-height: 1.4em; }
   .game .result.ok { color: var(--ok); }
   .game .result.bad { color: var(--bad); }
+  .sounds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sounds button { padding: 10px 6px; }
+  .sounds #beep { grid-column: 1 / -1; }
+  button.fire { background: #d97706; border-color: #d97706; color: #fff; }
   kbd { font: inherit; font-size: 12px; background: var(--key); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 </style>
 </head>
@@ -82,88 +89,126 @@
     <div class="status" id="status"><span class="dot"></span><span id="statusText">Not connected</span></div>
   </header>
 
-  <div class="cols">
-    <section class="panel">
-      <h2>Drive</h2>
-      <div class="pad">
-        <button class="up" data-drive="fwd" aria-label="Forward">▲</button>
-        <button class="left" data-drive="left" aria-label="Turn left">◀</button>
-        <button class="stop" id="stop">STOP</button>
-        <button class="right" data-drive="right" aria-label="Turn right">▶</button>
-        <button class="down" data-drive="back" aria-label="Backward">▼</button>
-      </div>
-      <p class="hint">Hold to move, release to stop. Keyboard: <kbd>↑</kbd> forward, <kbd>↓</kbd> back, <kbd>←</kbd> left, <kbd>→</kbd> right (or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>). <kbd>Space</kbd> stops everything.</p>
-    </section>
-
-    <section class="panel stack">
-      <div>
-        <h2>Claw</h2>
-        <div class="row">
-          <button data-claw="1">Open</button>
-          <button data-claw="-1">Close</button>
+  <div class="layout">
+    <div class="games-col">
+      <section class="panel">
+        <h2>Games</h2>
+        <div class="cols">
+          <div class="game" id="game-fetch">
+            <h3>Fetch</h3>
+            <p>The robot drives forward until it finds an object, grabs it with the claw, brings it back to where it started and lets go.</p>
+            <ol class="setup">
+              <li>Put an object straight ahead, up to about 50 cm away.</li>
+              <li>Make sure the path and the cable are clear.</li>
+            </ol>
+            <label class="slider"><span>Grab when distance is below <b id="grabVal">12 cm</b></span>
+              <input type="range" id="grab" min="3" max="40" step="1" value="12"></label>
+            <button class="start" data-game="fetch">Start Fetch</button>
+            <ol class="steps"></ol>
+            <p class="result" role="status"></p>
+          </div>
+          <div class="game" id="game-edge">
+            <h3>Stop at the edge</h3>
+            <p>The robot drives slowly forward and stops by itself when the colour sensor no longer sees the table, then backs away.</p>
+            <ol class="setup">
+              <li>Put the robot on the table, facing the edge.</li>
+              <li>First time: keep a hand ready to catch it.</li>
+            </ol>
+            <button class="start" data-game="edge">Start Stop at the edge</button>
+            <ol class="steps"></ol>
+            <p class="result" role="status"></p>
+          </div>
+          <div class="game wide" id="game-basket">
+            <h3>Basketball</h3>
+            <p>The robot drives to the ball, grabs it, turns around, carries it to the basket behind its starting point and drops it there.</p>
+            <ol class="setup">
+              <li>Put the ball straight ahead, up to about 50 cm away.</li>
+              <li>Put the basket straight behind the robot, at the distance set below.</li>
+              <li>The claw cannot lift the ball over a wall, so the basket needs an open side facing the robot (lay it on its side, or remove one wall).</li>
+            </ol>
+            <label class="slider"><span>Basket is behind the start by <b id="basketVal">30 cm</b></span>
+              <input type="range" id="basketCm" min="10" max="100" step="5" value="30"></label>
+            <label class="slider"><span>Half-turn tuning <b id="turnVal">390</b></span>
+              <input type="range" id="halfTurn" min="200" max="700" step="10" value="390"></label>
+            <p class="setup">If the robot turns less than half a circle, raise the tuning value; if it turns too far, lower it. The grab distance is the one set under Fetch.</p>
+            <button class="start" data-game="basket">Start Basketball</button>
+            <ol class="steps"></ol>
+            <p class="result" role="status"></p>
+          </div>
         </div>
-        <p class="hint">Hold to move. Keys: <kbd>Q</kbd> open, <kbd>E</kbd> close.</p>
+        <p class="hint">Press <b>STOP</b> or <kbd>Space</kbd> at any time to cancel a game. The drive and claw buttons are paused while a game runs.</p>
+      </section>
+    </div>
+
+    <div class="side">
+      <div class="cols">
+        <section class="panel">
+          <h2>Drive</h2>
+          <div class="pad">
+            <button class="up" data-drive="fwd" aria-label="Forward">▲</button>
+            <button class="left" data-drive="left" aria-label="Turn left">◀</button>
+            <button class="stop" id="stop">STOP</button>
+            <button class="right" data-drive="right" aria-label="Turn right">▶</button>
+            <button class="down" data-drive="back" aria-label="Backward">▼</button>
+          </div>
+          <p class="hint">Hold to move, release to stop. Keyboard: <kbd>↑</kbd> forward, <kbd>↓</kbd> back, <kbd>←</kbd> left, <kbd>→</kbd> right (or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>). <kbd>Space</kbd> stops everything.</p>
+        </section>
+
+        <section class="panel stack">
+          <div>
+            <h2>Claw</h2>
+            <div class="row">
+              <button data-claw="1">Open</button>
+              <button data-claw="-1">Close</button>
+            </div>
+            <p class="hint">Hold to move. Keys: <kbd>Q</kbd> open, <kbd>E</kbd> close.</p>
+          </div>
+          <div>
+            <h2>Shooter</h2>
+            <div class="row"><button id="shoot" class="fire">Shoot</button></div>
+            <p class="hint">Fires one shot. Key: <kbd>F</kbd>.</p>
+          </div>
+          <div>
+            <h2>Sound</h2>
+            <div class="sounds">
+              <button id="beep">Beep</button>
+              <button data-sound="success">Success</button>
+              <button data-sound="fail">Fail</button>
+              <button data-sound="siren">Siren</button>
+              <button data-sound="countdown">Countdown</button>
+            </div>
+            <p class="hint">Keys: <kbd>B</kbd> beep, <kbd>1</kbd> success, <kbd>2</kbd> fail, <kbd>3</kbd> siren, <kbd>4</kbd> countdown.</p>
+          </div>
+        </section>
       </div>
-      <div>
-        <h2>Sound</h2>
-        <div class="row"><button id="beep">Beep</button></div>
-      </div>
-    </section>
+
+      <section class="panel stack">
+        <h2>Speed</h2>
+        <label class="slider"><span>Drive <b id="speedVal">40%</b></span>
+          <input type="range" id="speed" min="15" max="100" step="5" value="40"></label>
+        <label class="slider"><span>Claw <b id="clawVal">60%</b></span>
+          <input type="range" id="clawSpeed" min="30" max="100" step="5" value="60"></label>
+        <label class="slider"><span>Shooter turn per shot <b id="shotVal">360°</b></span>
+          <input type="range" id="shotDeg" min="90" max="1440" step="30" value="360"></label>
+        <div class="checks">
+          <label><input type="checkbox" id="flipDrive"> Reverse forward/back</label>
+          <label><input type="checkbox" id="flipTurn"> Swap left/right</label>
+          <label><input type="checkbox" id="flipClaw"> Swap claw open/close</label>
+          <label><input type="checkbox" id="flipShoot"> Reverse shooter</label>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Sensors</h2>
+        <div class="readings">
+          <div class="reading"><div class="v" id="distance">–</div><div class="k">Distance (port 1)</div></div>
+          <div class="reading"><div class="v" id="light">–</div><div class="k">Reflected light (port 3)</div></div>
+          <div class="reading"><div class="v" id="light2">–</div><div class="k">Reflected light (port 4)</div></div>
+          <div class="reading"><div class="v" id="battery">–</div><div class="k">Battery</div></div>
+        </div>
+      </section>
+    </div>
   </div>
-
-  <section class="panel">
-    <h2>Games</h2>
-    <div class="cols">
-      <div class="game" id="game-fetch">
-        <h3>Fetch</h3>
-        <p>The robot drives forward until it finds an object, grabs it with the claw, brings it back to where it started and lets go.</p>
-        <ol class="setup">
-          <li>Put an object straight ahead, up to about 50 cm away.</li>
-          <li>Make sure the path and the cable are clear.</li>
-        </ol>
-        <label class="slider"><span>Grab when distance is below <b id="grabVal">12%</b></span>
-          <input type="range" id="grab" min="3" max="40" step="1" value="12"></label>
-        <button class="start" data-game="fetch">Start Fetch</button>
-        <ol class="steps"></ol>
-        <p class="result" role="status"></p>
-      </div>
-      <div class="game" id="game-edge">
-        <h3>Stop at the edge</h3>
-        <p>The robot drives slowly forward and stops by itself when the colour sensor no longer sees the table, then backs away.</p>
-        <ol class="setup">
-          <li>Put the robot on the table, facing the edge.</li>
-          <li>First time: keep a hand ready to catch it.</li>
-        </ol>
-        <button class="start" data-game="edge">Start Stop at the edge</button>
-        <ol class="steps"></ol>
-        <p class="result" role="status"></p>
-      </div>
-    </div>
-    <p class="hint">Press <b>STOP</b> or <kbd>Space</kbd> at any time to cancel a game. The drive and claw buttons are paused while a game runs.</p>
-  </section>
-
-  <section class="panel stack">
-    <h2>Speed</h2>
-    <label class="slider"><span>Drive <b id="speedVal">40%</b></span>
-      <input type="range" id="speed" min="15" max="100" step="5" value="40"></label>
-    <label class="slider"><span>Claw <b id="clawVal">60%</b></span>
-      <input type="range" id="clawSpeed" min="30" max="100" step="5" value="60"></label>
-    <div class="checks">
-      <label><input type="checkbox" id="flipDrive"> Reverse forward/back</label>
-      <label><input type="checkbox" id="flipTurn"> Swap left/right</label>
-      <label><input type="checkbox" id="flipClaw"> Swap claw open/close</label>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Sensors</h2>
-    <div class="readings">
-      <div class="reading"><div class="v" id="distance">–</div><div class="k">Distance (port 1)</div></div>
-      <div class="reading"><div class="v" id="touch">–</div><div class="k">Touch (port 2)</div></div>
-      <div class="reading"><div class="v" id="light">–</div><div class="k">Reflected light (port 3)</div></div>
-      <div class="reading"><div class="v" id="battery">–</div><div class="k">Battery</div></div>
-    </div>
-  </section>
 </main>
 
 <script>
@@ -173,7 +218,7 @@ const post = (path, body) =>
     .catch(() => {});
 
 // ---- settings (remembered in this browser) ----
-const settings = ['speed', 'clawSpeed', 'flipDrive', 'flipTurn', 'flipClaw', 'grab'];
+const settings = ['speed', 'clawSpeed', 'flipDrive', 'flipTurn', 'flipClaw', 'grab', 'basketCm', 'halfTurn', 'shotDeg', 'flipShoot'];
 for (const id of settings) {
   const el = $(id), saved = localStorage.getItem('ev3.' + id);
   if (saved !== null) { if (el.type === 'checkbox') el.checked = saved === '1'; else el.value = saved; }
@@ -185,7 +230,10 @@ for (const id of settings) {
 function showSpeeds() {
   $('speedVal').textContent = $('speed').value + '%';
   $('clawVal').textContent = $('clawSpeed').value + '%';
-  $('grabVal').textContent = $('grab').value + '%';
+  $('grabVal').textContent = $('grab').value + ' cm';
+  $('shotVal').textContent = $('shotDeg').value + '°';
+  $('basketVal').textContent = $('basketCm').value + ' cm';
+  $('turnVal').textContent = $('halfTurn').value;
 }
 showSpeeds();
 
@@ -255,10 +303,14 @@ document.querySelectorAll('[data-drive]').forEach(b => hold(b, () => startDrive(
 document.querySelectorAll('[data-claw]').forEach(b => hold(b, () => startClaw(+b.dataset.claw), stopClaw));
 $('stop').addEventListener('click', stopAll);
 $('beep').addEventListener('click', () => post('/api/beep'));
+document.querySelectorAll('[data-sound]').forEach(b => b.addEventListener('click', () => post('/api/sound', { name: b.dataset.sound })));
+const shoot = () => post('/api/shoot', { degrees: +$('shotDeg').value, power: $('flipShoot').checked ? -100 : 100 });
+$('shoot').addEventListener('click', shoot);
 
 // ---- keyboard ----
 const driveKeys = { ArrowUp: 'fwd', w: 'fwd', ArrowDown: 'back', s: 'back', ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right' };
 const clawKeys = { q: 1, e: -1 };
+const soundKeys = { 1: 'success', 2: 'fail', 3: 'siren', 4: 'countdown' };
 const keyOf = e => e.key.length === 1 ? e.key.toLowerCase() : e.key;
 let heldDrive = [];  // direction keys currently held, newest last
 addEventListener('keydown', e => {
@@ -274,6 +326,8 @@ addEventListener('keydown', e => {
   }
   else if (clawKeys[k]) { e.preventDefault(); startClaw(clawKeys[k]); }
   else if (k === 'b' && !e.repeat) post('/api/beep');
+  else if (k === 'f' && !e.repeat) shoot();
+  else if (soundKeys[k] && !e.repeat) post('/api/sound', { name: soundKeys[k] });
 });
 addEventListener('keyup', e => {
   const k = keyOf(e);
@@ -299,6 +353,9 @@ document.querySelectorAll('[data-game]').forEach(b => b.addEventListener('click'
     name: b.dataset.game,
     flipDrive: $('flipDrive').checked,
     flipClaw: $('flipClaw').checked,
+    flipTurn: $('flipTurn').checked,
+    basketCm: +$('basketCm').value,
+    halfTurn: +$('halfTurn').value,
     clawPower: +$('clawSpeed').value,
     grab: +$('grab').value,
   });
@@ -335,8 +392,8 @@ async function poll() {
   $('status').classList.toggle('on', !!s.connected);
   $('statusText').textContent = s.connected ? 'Connected (USB)' : 'Not connected';
   const show = (id, v, fmt) => { $(id).textContent = (s.connected && v !== null && v !== undefined) ? fmt(v) : '–'; };
-  show('distance', s.distance, v => Math.round(v) + '%');
-  show('touch', s.touch, v => v ? 'Pressed' : 'Released');
+  show('distance', s.distance, v => v >= 255 ? 'Nothing' : Math.round(v) + ' cm');
+  show('light2', s.light2, v => Math.round(v) + '%');
   show('light', s.light, v => Math.round(v) + '%');
   show('battery', s.battery, v => v.toFixed(1) + ' V');
   setTimeout(poll, gameRunning ? 250 : 500);

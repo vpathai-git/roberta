@@ -17,9 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8765
 
 # Wiring (EV3 output port bitmasks: A=1, B=2, C=4, D=8)
-LEFT, RIGHT, CLAW = 4, 8, 1
+LEFT, RIGHT, CLAW, SHOOTER = 4, 8, 1, 2
+ALL_MOTORS = LEFT | RIGHT | CLAW | SHOOTER
 # Sensor ports are numbered from 0: port 1 -> 0, port 2 -> 1, port 3 -> 2
-IR_PORT, TOUCH_PORT, COLOR_PORT = 0, 1, 2
+DIST_PORT, COLOR_PORT, COLOR2_PORT = 0, 2, 3
 
 # Motors stop if the page stops sending commands for this long (seconds).
 DEADMAN = 0.6
@@ -90,6 +91,16 @@ def cmd_stop(mask, brake=True):
     return [0xA3, 0x00, mask, 1 if brake else 0]  # opOutput_Stop
 
 
+# Sounds: lists of (frequency in Hz, tone length in ms, silence after it in ms)
+SOUNDS = {
+    "success": [(523, 120, 20), (659, 120, 20), (784, 120, 20), (1047, 350, 0)],
+    "fail": [(392, 220, 30), (311, 220, 30), (196, 550, 0)],
+    "siren": [(880, 300, 0), (660, 300, 0)] * 4,
+    "countdown": [(660, 200, 800), (660, 200, 800), (660, 200, 800), (1320, 700, 0)],
+}
+SOUND_VOLUME = 70
+
+
 class Cancelled(Exception):
     pass
 
@@ -101,8 +112,13 @@ class GameError(Exception):
 GAMES = {
     "fetch": ["Open the claw", "Drive to the object", "Grab it", "Bring it back", "Let go"],
     "edge": ["Check the surface", "Drive forward", "Stop at the edge", "Back away"],
+    "basket": ["Open the claw", "Drive to the ball", "Grab the ball", "Turn around to the basket",
+               "Drive to the basket", "Drop the ball", "Back away"],
 }
-GAME_DRIVE_POWER = {"fetch": 30, "edge": 25}
+GAME_DRIVE_POWER = {"fetch": 30, "edge": 25, "basket": 30}
+# Wheel size, used to turn centimetres into wheel rotation (standard EV3 tyre: 5.6 cm).
+WHEEL_DIAMETER_CM = 5.6
+DEG_PER_CM = 360 / (3.14159 * WHEEL_DIAMETER_CM)
 FETCH_MAX_SECONDS = 6
 EDGE_MAX_SECONDS = 8
 
@@ -113,6 +129,7 @@ class Robot:
         self.moving = 0  # bitmask of ports currently driven
         self.last_cmd = 0.0
         self.cancel = False
+        self.sound_id = 0
         self.game = {"name": None, "running": False, "step": 0, "steps": [], "message": "", "ok": None}
         self.game_lock = threading.Lock()
         threading.Thread(target=self._watchdog, daemon=True).start()
@@ -138,7 +155,7 @@ class Robot:
         self.last_cmd = time.time()
         return ok
 
-    def stop(self, mask=LEFT | RIGHT | CLAW):
+    def stop(self, mask=ALL_MOTORS):
         if self.game["running"]:
             return True  # the game owns the motors; only a full stop cancels it
         ok = self.brick.send(cmd_stop(mask)) is not None
@@ -148,7 +165,9 @@ class Robot:
     def stop_all(self):
         """STOP button: cancels a running game and stops every motor."""
         self.cancel = True
-        ok = self.brick.send(cmd_stop(LEFT | RIGHT | CLAW)) is not None
+        self.sound_id += 1  # stops a melody that is playing
+        self.brick.send([0x94, 0x00])  # opSound BREAK
+        ok = self.brick.send(cmd_stop(ALL_MOTORS)) is not None
         self.moving = 0
         return ok
 
@@ -167,7 +186,8 @@ class Robot:
 
     def _run_game(self, name, opts):
         try:
-            message = self._game_fetch(opts) if name == "fetch" else self._game_edge(opts)
+            run = {"fetch": self._game_fetch, "edge": self._game_edge, "basket": self._game_basket}[name]
+            message = run(opts)
             ok = True
         except Cancelled:
             message, ok = "Stopped by you.", False
@@ -175,8 +195,10 @@ class Robot:
             message, ok = str(e), False
         except Exception as e:  # never leave motors running on a bug
             message, ok = f"Unexpected error: {e}", False
-        self.brick.send(cmd_stop(LEFT | RIGHT | CLAW))
+        self.brick.send(cmd_stop(ALL_MOTORS))
         self.moving = 0
+        if message != "Stopped by you.":
+            self.play_sound("success" if ok else "fail")
         self.game.update(running=False, message=message, ok=ok)
 
     def _step(self, index, message):
@@ -231,24 +253,7 @@ class Robot:
         self._move_claw(claw_power * open_dir)
 
         self._step(1, "Driving forward, looking for an object.")
-        first = self._sensors()["distance"]
-        if first is None:
-            raise GameError("The distance sensor on port 1 is not answering.")
-        start_count = self._wheel_count()
-        self._do(cmd_power([(LEFT, power), (RIGHT, power)]))
-        t0 = time.time()
-        while True:
-            d = self._sensors()["distance"]
-            if d is not None and d <= grab_at:
-                break
-            if time.time() - t0 > FETCH_MAX_SECONDS:
-                self._do(cmd_stop(LEFT | RIGHT))
-                raise GameError(
-                    f"No object found within {FETCH_MAX_SECONDS} seconds, so I stopped. "
-                    "Put the object straight ahead and closer, or raise the grab distance.")
-        self._do(cmd_stop(LEFT | RIGHT))
-        forward_time = time.time() - t0
-        travelled = self._wheel_count() - start_count
+        start_count, travelled, forward_time = self._approach(power, grab_at)
 
         self._step(2, "Object reached. Closing the claw.")
         self._move_claw(-claw_power * open_dir)
@@ -267,6 +272,85 @@ class Robot:
         self._move_claw(claw_power * open_dir)
         self.beep()
         return "Done. The object is back at the start."
+
+    def _approach(self, power, grab_at):
+        """Drive until the distance sensor reads grab_at or less.
+        Returns (wheel count at start, wheel degrees travelled, seconds taken)."""
+        if self._sensors()["distance"] is None:
+            raise GameError("The distance sensor on port 1 is not answering.")
+        start_count = self._wheel_count()
+        self._do(cmd_power([(LEFT, power), (RIGHT, power)]))
+        t0 = time.time()
+        while True:
+            d = self._sensors()["distance"]
+            if d is not None and d <= grab_at:
+                break
+            if time.time() - t0 > FETCH_MAX_SECONDS:
+                self._do(cmd_stop(LEFT | RIGHT))
+                raise GameError(
+                    f"Nothing found within {FETCH_MAX_SECONDS} seconds, so I stopped. "
+                    "Put it straight ahead and closer, or raise the grab distance.")
+        self._do(cmd_stop(LEFT | RIGHT))
+        return start_count, self._wheel_count() - start_count, time.time() - t0
+
+    def _step_move(self, left_speed, right_speed, degrees):
+        """Turn each wheel an exact number of degrees (measured by the brick), then brake."""
+        degrees = int(degrees)
+        if degrees < 5:
+            return
+        ramp = min(30, degrees // 3)
+        steady = degrees - 2 * ramp
+
+        def lc2(v):
+            return [0x82, v & 0xFF, (v >> 8) & 0xFF]
+
+        def one(port, speed):  # opOutput_Step_Speed with brake at the end
+            return [0xAE, 0x00, port] + lc(speed) + lc2(ramp) + lc2(steady) + lc2(ramp) + [0x01]
+
+        self._do(one(LEFT, left_speed) + one(RIGHT, right_speed))
+        self._wait(0.15)
+        deadline = time.time() + 3 + degrees / 60
+        while time.time() < deadline:
+            busy = self._do([0xA9, 0x00, LEFT | RIGHT, 0x60], 1)[0]  # opOutput_Test
+            if not busy:
+                return
+            self._wait(0.03)
+        self._do(cmd_stop(LEFT | RIGHT))
+        raise GameError("The wheels did not finish the move. Is something blocking the robot?")
+
+    def _game_basket(self, opts):
+        fwd = -1 if opts.get("flipDrive") else 1
+        turn = -1 if opts.get("flipTurn") else 1
+        open_dir = -1 if opts.get("flipClaw") else 1
+        claw_power = clamp(opts.get("clawPower", 60), 30, 100)
+        grab_at = clamp(opts.get("grab", 12), 1, 60)
+        basket_cm = clamp(opts.get("basketCm", 30), 5, 150)
+        half_turn = clamp(opts.get("halfTurn", 390), 100, 1000)
+        speed = GAME_DRIVE_POWER["basket"] * fwd
+
+        self._step(0, "Opening the claw.")
+        self._move_claw(claw_power * open_dir)
+
+        self._step(1, "Driving forward, looking for the ball.")
+        _, travelled, _ = self._approach(speed, grab_at)
+
+        self._step(2, "Ball reached. Closing the claw.")
+        self._move_claw(-claw_power * open_dir)
+
+        self._step(3, "Turning around to face the basket.")
+        self._step_move(-25 * turn, 25 * turn, half_turn)
+
+        back = abs(travelled) + basket_cm * DEG_PER_CM
+        self._step(4, f"Driving {back / DEG_PER_CM:.0f} cm to the basket.")
+        self._step_move(speed, speed, back)
+
+        self._step(5, "Dropping the ball.")
+        self._move_claw(claw_power * open_dir)
+        self.beep()
+
+        self._step(6, "Backing away.")
+        self._step_move(-speed, -speed, 8 * DEG_PER_CM)
+        return "Done. The ball was dropped at the basket."
 
     def _game_edge(self, opts):
         fwd = -1 if opts.get("flipDrive") else 1
@@ -311,29 +395,58 @@ class Robot:
         self._do(cmd_stop(LEFT | RIGHT))
         return f"Edge found: light fell from {surface:.0f}% to {seen:.0f}%. Stopped and backed away."
 
+    def shoot(self, degrees, power):
+        """Spin the shooter motor a fixed number of degrees at the given power, then brake."""
+        if self.game["running"]:
+            return False
+        degrees = clamp(degrees, 30, 3600)
+        # opOutput_Step_Power: no ramp up, all steady, no ramp down, brake at the end
+        code = [0xAC, 0x00, SHOOTER] + lc(clamp(power)) + [0x00, 0x82, degrees & 0xFF, degrees >> 8, 0x00, 0x01]
+        return self.brick.send(code) is not None
+
+    def play_sound(self, name):
+        """Play a named melody in the background. A new sound replaces the one playing."""
+        notes = SOUNDS.get(name)
+        if notes is None:
+            return False
+        self.sound_id += 1
+        mine = self.sound_id
+
+        def run():
+            for freq, ms, pause in notes:
+                if self.sound_id != mine:
+                    return
+                tone = [0x94, 0x01] + lc(SOUND_VOLUME) + [0x82, freq & 0xFF, freq >> 8, 0x82, ms & 0xFF, ms >> 8]
+                if self.brick.send(tone) is None:
+                    return
+                time.sleep((ms + pause) / 1000)
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
     def beep(self):
         # opSound TONE: volume 50, 1000 Hz, 300 ms
         return self.brick.send([0x94, 0x01] + lc(50) + [0x82, 0xE8, 0x03, 0x82, 0x2C, 0x01]) is not None
 
     def status(self):
         code = []
-        for i, port in enumerate((IR_PORT, TOUCH_PORT, COLOR_PORT)):
+        for i, port in enumerate((DIST_PORT, COLOR_PORT, COLOR2_PORT)):
             # opInput_Device READY_SI: keep current type, mode 0, one value
             code += [0x99, 0x1D, 0x00, port, 0x00, 0x00, 0x01, 0x60 + 4 * i]
         code += [0x81, 0x01, 0x6C]  # opUI_Read GET_VBATT
         data = self.brick.send(code, globals_size=16)
         if data is None or len(data) < 16:
             return {"connected": False}
-        ir, touch, color, volts = struct.unpack("<4f", data[:16])
+        dist, color, color2, volts = struct.unpack("<4f", data[:16])
 
         def clean(x):
             return None if x != x else round(x, 1)  # NaN -> None
 
         return {
             "connected": True,
-            "distance": clean(ir),
-            "touch": bool(touch) if touch == touch else None,
+            "distance": clean(dist),  # cm; 255 means nothing in range
             "light": clean(color),
+            "light2": clean(color2),
             "battery": clean(volts),
         }
 
@@ -390,6 +503,10 @@ class Handler(BaseHTTPRequestHandler):
             ok = r.stop_all()
         elif self.path == "/api/game":
             ok = r.start_game(data.get("name"), data)
+        elif self.path == "/api/shoot":
+            ok = r.shoot(data.get("degrees", 360), data.get("power", 100))
+        elif self.path == "/api/sound":
+            ok = r.play_sound(data.get("name"))
         elif self.path == "/api/beep":
             ok = r.beep()
         else:

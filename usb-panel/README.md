@@ -64,14 +64,23 @@ and stops when it is released.
 | Forward / back | ▲ / ▼ | ↑ / ↓ or W / S |
 | Turn left / right (on the spot) | ◀ / ▶ | ← / → or A / D |
 | Open / close claw | Open / Close | Q / E |
+| Shoot one ball | Shoot | F |
 | Beep | Beep | B |
+| Success / Fail / Siren / Countdown sounds | Sound buttons | 1 / 2 / 3 / 4 |
 | Stop everything | STOP | Space |
 
 - **Speed** sliders set the drive power (default 40%) and claw power
   (default 60%). The claw barely moves below about 50%.
 - Turning uses 60% of the drive speed.
-- **Sensors** shows live readings: distance (0% touching to 100% nothing in
-  range), touch, reflected light and battery voltage.
+- **Sounds:** the games play the Success sound when they finish and the Fail
+  sound when they stop with a problem. Edit `SOUNDS` in `server.py` to change
+  the melodies.
+- **Shooter turn per shot** sets how far the shooter motor spins for one
+  shot (default one full turn, 360°). It always fires at full power. If the
+  motor spins the wrong way, tick **Reverse shooter**.
+- **Sensors** shows live readings: distance in centimetres ("Nothing" when
+  nothing is in range), reflected light from both colour sensors and battery
+  voltage.
 
 ## Games
 
@@ -107,6 +116,30 @@ when the reflected light drops to half of that. It then beeps and backs away.
 The game refuses to start if the sensor does not see a surface, and stops
 after 8 seconds if no edge appears.
 
+### Basketball
+
+The robot drives to the ball, grabs it, turns around, carries it to a basket
+behind its starting point, drops it and backs away.
+
+The claw only grips; it cannot lift. So the ball cannot go over a basket wall:
+the basket needs an **open side facing the robot** (lay it on its side, or
+remove one wall).
+
+1. Put the ball straight ahead, up to about 50 cm away.
+2. Put the basket straight behind the robot, opening towards it.
+3. Set **Basket is behind the start by** to the distance from the robot's
+   starting position to the basket, in centimetres.
+4. Press **Start Basketball**.
+
+Tuning:
+
+- **Half-turn tuning** is how far the wheels rotate (in degrees) to turn the
+  robot around. If it turns less than half a circle, raise it; if it turns too
+  far, lower it. The default of 390 is a guess for a standard build.
+- Distances assume 5.6 cm wheels. For other wheels change `WHEEL_DIAMETER_CM`
+  in `server.py`.
+- The grab distance is shared with Fetch.
+
 ## Safety behaviour
 
 - Motors stop if the page stops sending commands for 0.6 s (tab closed,
@@ -121,13 +154,14 @@ after 8 seconds if no edge appears.
 
 | Port | Device |
 |---|---|
-| A | Claw motor |
-| C, D | Left and right drive motors |
-| 1 | Infrared sensor (distance) |
-| 2 | Touch sensor |
-| 3 | Colour sensor, pointing down |
+| A | Claw motor (medium) |
+| B | Shooter motor (medium) |
+| C, D | Left and right drive motors (large) |
+| 1 | Ultrasonic sensor (distance in cm) |
+| 3 | Colour sensor, pointing down (used by the edge game) |
+| 4 | Second colour sensor (shown on the page only) |
 
-For a different build, change `LEFT`, `RIGHT`, `CLAW` and the sensor port
+For a different build, change `LEFT`, `RIGHT`, `CLAW`, `SHOOTER` and the sensor port
 constants at the top of `server.py`.
 
 ## Troubleshooting
