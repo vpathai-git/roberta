@@ -1,0 +1,10 @@
+[project]
+name = "roberta-camera"
+version = "0.1.0"
+description = "Kinect v2 capture: colour + depth of the play area"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "pillow>=10"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

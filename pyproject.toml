@@ -1,0 +1,24 @@
+[project]
+name = "roberta"
+version = "0.1.0"
+description = "Workshop robot: LEGO EV3 + Kinect v2 + Claude"
+requires-python = ">=3.11"
+dependencies = ["roberta-camera", "roberta-control", "roberta-ui"]
+
+[tool.uv.workspace]
+members = ["camera", "control", "ui"]
+
+[tool.uv.sources]
+roberta-camera = { workspace = true }
+roberta-control = { workspace = true }
+roberta-ui = { workspace = true }
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["camera/tests", "control/tests", "ui/tests"]
+addopts = "--import-mode=importlib"

@@ -1,0 +1,24 @@
+[project]
+name = "roberta-ui"
+version = "0.1.0"
+description = "Two ways in: web UI for humans, MCP server for Claude"
+requires-python = ">=3.11"
+dependencies = [
+    "roberta-camera",
+    "roberta-control",
+    "mcp>=2,<3",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[project.scripts]
+roberta-mcp = "roberta_ui.mcp_server:main"
+roberta-web = "roberta_ui.web:main"
+
+[tool.uv.sources]
+roberta-camera = { workspace = true }
+roberta-control = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

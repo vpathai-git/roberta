@@ -1,0 +1,10 @@
+[project]
+name = "roberta-control"
+version = "0.1.0"
+description = "Mac-side client for the EV3 robot service"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
